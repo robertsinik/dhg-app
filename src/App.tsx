@@ -1,18 +1,24 @@
 import { useState } from "react";
-import MapView from "./map/MapView";
+import MapView, { type Layers } from "./map/MapView";
 import UnitCard from "./components/UnitCard";
 
 const STATES = [
   "AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
   "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY",
 ];
+const SPECIES = ["Deer", "Elk", "Moose", "Bear", "Turkey", "Pronghorn", "Javelina"];
+const STAGES = ["early", "mid", "late"];
 
 type Screen = "welcome" | "state" | "map";
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("welcome");
-  const [state, setState] = useState<string>("NM");
+  const [state, setState] = useState<string>("AK");
   const [selected, setSelected] = useState<string | null>(null);
+  const [layers, setLayers] = useState<Layers>({
+    species: "Moose", stage: "early", tier: "paid", sightings: true, predictions: true,
+  });
+  const set = (patch: Partial<Layers>) => setLayers((l) => ({ ...l, ...patch }));
 
   if (screen === "welcome") {
     return (
@@ -31,8 +37,7 @@ export default function App() {
         <p style={p}>You can change this later.</p>
         <div style={grid}>
           {STATES.map((s) => (
-            <button key={s} style={s === state ? chipOn : chip}
-                    onClick={() => setState(s)}>{s}</button>
+            <button key={s} style={s === state ? chipOn : chip} onClick={() => setState(s)}>{s}</button>
           ))}
         </div>
         <button style={btn} onClick={() => { setSelected(null); setScreen("map"); }}>Open map</button>
@@ -42,8 +47,21 @@ export default function App() {
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
-      <MapView state={state} selected={selected} onSelect={setSelected} />
-      <button style={back} onClick={() => setScreen("state")}>{state} ▾</button>
+      <MapView state={state} selected={selected} onSelect={setSelected} layers={layers} />
+      <div style={bar}>
+        <button style={pill} onClick={() => setScreen("state")}>{state} ▾</button>
+        <select style={sel} value={layers.species} onChange={(e) => set({ species: e.target.value })}>
+          {SPECIES.map((s) => <option key={s}>{s}</option>)}
+        </select>
+        <select style={sel} value={layers.stage} onChange={(e) => set({ stage: e.target.value })}>
+          {STAGES.map((s) => <option key={s}>{s}</option>)}
+        </select>
+        <button style={layers.sightings ? toggleOn : toggle} onClick={() => set({ sightings: !layers.sightings })}>Reported</button>
+        <button style={layers.predictions ? toggleOn : toggle} onClick={() => set({ predictions: !layers.predictions })}>Predicted</button>
+        <button style={pill} onClick={() => set({ tier: layers.tier === "paid" ? "free" : "paid" })}>
+          {layers.tier === "paid" ? "Paid view" : "Free view"}
+        </button>
+      </div>
       {selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
     </div>
   );
@@ -62,12 +80,14 @@ const h1: React.CSSProperties = { fontSize: 28, margin: "0 0 8px" };
 const p: React.CSSProperties = { opacity: 0.7, margin: "0 0 24px" };
 const btn: React.CSSProperties = { padding: "14px 20px", fontSize: 16, borderRadius: 10,
   border: 0, background: "#2d6a4f", color: "#fff", cursor: "pointer" };
-const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(5, 1fr)",
-  gap: 8, marginBottom: 24 };
+const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginBottom: 24 };
 const chip: React.CSSProperties = { padding: "10px 0", borderRadius: 8, border: "1px solid #ccc",
   background: "#fff", color: "#1a1a1a", cursor: "pointer", fontSize: 14 };
-const chipOn: React.CSSProperties = { ...chip, border: "1px solid #2d6a4f",
-  background: "#2d6a4f", color: "#fff" };
-const back: React.CSSProperties = { position: "absolute", top: 12, left: 12, zIndex: 2,
-  padding: "8px 12px", borderRadius: 8, border: 0, background: "#fff", cursor: "pointer",
-  boxShadow: "0 1px 4px rgba(0,0,0,.3)", fontWeight: 600 };
+const chipOn: React.CSSProperties = { ...chip, border: "1px solid #2d6a4f", background: "#2d6a4f", color: "#fff" };
+const bar: React.CSSProperties = { position: "absolute", top: 12, left: 12, zIndex: 2, display: "flex",
+  gap: 6, flexWrap: "wrap", maxWidth: "calc(100% - 70px)" };
+const pill: React.CSSProperties = { padding: "8px 12px", borderRadius: 8, border: 0, background: "#fff",
+  cursor: "pointer", boxShadow: "0 1px 4px rgba(0,0,0,.3)", fontWeight: 600 };
+const sel: React.CSSProperties = { ...pill, fontWeight: 500 };
+const toggle: React.CSSProperties = { ...pill, fontWeight: 500, opacity: 0.6 };
+const toggleOn: React.CSSProperties = { ...pill, background: "#2d6a4f", color: "#fff" };
