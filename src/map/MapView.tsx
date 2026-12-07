@@ -82,7 +82,7 @@ export default function MapView({ state, selected, onSelect, layers }: Props) {
 }
 
 function tileUrl(layer: "sightings" | "predictions", l: Layers) {
-  const q = `species=${encodeURIComponent(l.species)}&stage=${l.stage}&tier=${l.tier}`;
+   const q = `species=${encodeURIComponent(l.species)}&stage=${l.stage}&tier=${l.tier}&v=2`;
   return `${TILES}/${layer}/{z}/{x}/{y}.png?${q}`;
 }
 
