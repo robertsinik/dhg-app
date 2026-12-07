@@ -1,18 +1,23 @@
 import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import type { Hit } from "../components/HitCard";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/liberty";
-const TILES = "https://dhg-tiles.robert-d5b.workers.dev/tiles";
+const SERVER = "https://dhg-tiles.robert-d5b.workers.dev";
+const TILE_VERSION = 3; // bump after every data refresh to bust the edge cache
 
 export type Layers = { species: string; stage: string; tier: "free" | "paid";
                        sightings: boolean; predictions: boolean };
 
-type Props = { state: string; selected: string | null; onSelect: (u: string | null) => void; layers: Layers };
+type Props = { state: string; selected: string | null; layers: Layers;
+               onSelect: (u: string | null) => void; onHit: (h: Hit | null) => void };
 
-export default function MapView({ state, selected, onSelect, layers }: Props) {
+export default function MapView({ state, selected, layers, onSelect, onHit }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
 
   useEffect(() => {
     if (!el.current) return;
@@ -33,25 +38,29 @@ export default function MapView({ state, selected, onSelect, layers }: Props) {
       map.addLayer({ id: "units-fill", type: "fill", source: "units",
         paint: { "fill-color": "#2d6a4f", "fill-opacity": 0.06 } });
       map.addLayer({ id: "units-selected", type: "fill", source: "units",
-        filter: ["==", ["get", "unit"], ""],
-        paint: { "fill-color": "#2d6a4f", "fill-opacity": 0.25 } });
+        filter: ["==", ["get", "unit"], ""], paint: { "fill-color": "#2d6a4f", "fill-opacity": 0.25 } });
       map.addLayer({ id: "units-line", type: "line", source: "units",
         paint: { "line-color": "#2d6a4f", "line-width": 1.2 } });
 
-      // DHG data: images from the tile server, never coordinates
-      map.addSource("sightings", { type: "raster", tiles: [tileUrl("sightings", layers)], tileSize: 256, minzoom: 7 });
-      map.addSource("predictions", { type: "raster", tiles: [tileUrl("predictions", layers)], tileSize: 256, minzoom: 7 });
-      map.addLayer({ id: "sightings", type: "raster", source: "sightings",
-        layout: { visibility: layers.sightings ? "visible" : "none" } });
-      map.addLayer({ id: "predictions", type: "raster", source: "predictions",
-        layout: { visibility: layers.predictions ? "visible" : "none" } });
+      const l = layersRef.current;
+      map.addSource("sightings", { type: "raster", tiles: [tileUrl("sightings", l)], tileSize: 256, minzoom: 7 });
+      map.addSource("predictions", { type: "raster", tiles: [tileUrl("predictions", l)], tileSize: 256, minzoom: 7 });
+      map.addLayer({ id: "sightings", type: "raster", source: "sightings", layout: { visibility: l.sightings ? "visible" : "none" } });
+      map.addLayer({ id: "predictions", type: "raster", source: "predictions", layout: { visibility: l.predictions ? "visible" : "none" } });
 
       map.addLayer({ id: "units-label", type: "symbol", source: "units",
         layout: { "text-field": ["get", "unit"], "text-size": 12, "text-font": ["Noto Sans Regular"] },
         paint: { "text-halo-color": "#fff", "text-halo-width": 1.5 } });
       map.fitBounds(bbox(gj), { padding: 24, duration: 0 });
 
-      map.on("click", (e) => {
+      map.on("click", async (e) => {
+        const l = layersRef.current;
+        const z = Math.floor(map.getZoom());
+        if (z >= 7 && (l.sightings || l.predictions)) {
+          const hit = await hitTest(e.lngLat.lng, e.lngLat.lat, z, l);
+          if (hit && (hit.prediction || hit.sighting)) { onHit(hit); return; }
+        }
+        onHit(null);
         const f = map.queryRenderedFeatures(e.point, { layers: ["units-fill"] })[0];
         onSelect(f ? String(f.properties.unit) : null);
       });
@@ -68,7 +77,6 @@ export default function MapView({ state, selected, onSelect, layers }: Props) {
       map.setFilter("units-selected", ["==", ["get", "unit"], selected ?? ""]);
   }, [selected]);
 
-  // species / stage / tier changed → swap tile URLs; toggles → show/hide
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.getSource("sightings")) return;
@@ -82,15 +90,28 @@ export default function MapView({ state, selected, onSelect, layers }: Props) {
 }
 
 function tileUrl(layer: "sightings" | "predictions", l: Layers) {
-   const q = `species=${encodeURIComponent(l.species)}&stage=${l.stage}&tier=${l.tier}&v=2`;
-  return `${TILES}/${layer}/{z}/{x}/{y}.png?${q}`;
+  return `${SERVER}/tiles/${layer}/{z}/{x}/{y}.png?species=${encodeURIComponent(l.species)}&stage=${l.stage}&tier=${l.tier}&v=${TILE_VERSION}`;
+}
+
+async function hitTest(lng: number, lat: number, z: number, l: Layers): Promise<Hit | null> {
+  const n = 2 ** z;
+  const wx = ((lng + 180) / 360) * n;
+  const latR = (lat * Math.PI) / 180;
+  const wy = ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n;
+  const x = Math.floor(wx), y = Math.floor(wy);
+  const px = ((wx - x) * 256).toFixed(1), py = ((wy - y) * 256).toFixed(1);
+  const want = [l.sightings && "sightings", l.predictions && "predictions"].filter(Boolean).join(",");
+  const q = `px=${px}&py=${py}&species=${encodeURIComponent(l.species)}&stage=${l.stage}&tier=${l.tier}&want=${want}`;
+  try {
+    const r = await fetch(`${SERVER}/hit/${z}/${x}/${y}?${q}`);
+    return r.ok ? ((await r.json()) as Hit) : null;
+  } catch { return null; }
 }
 
 function bbox(gj: any): [[number, number], [number, number]] {
   let w = 180, s = 90, e = -180, n = -90;
   const walk = (c: any) => {
-    if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]);
-                                    s = Math.min(s, c[1]); n = Math.max(n, c[1]); }
+    if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); }
     else c.forEach(walk);
   };
   for (const f of gj.features) walk(f.geometry.coordinates);
