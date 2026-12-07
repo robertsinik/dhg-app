@@ -7,7 +7,16 @@ const STATES = [
   "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY",
 ];
 const SPECIES = ["Deer", "Elk", "Moose", "Bear", "Turkey", "Pronghorn", "Javelina"];
+
+// internal codes stay early/mid/late; display label depends on the species' stage scheme
+const RUT = new Set(["Deer", "Elk", "Moose", "Pronghorn"]);
+const STAGE_LABELS: Record<string, [string, string, string]> = {
+  rut:  ["Pre-rut", "Rut", "Post-rut"],
+  peak: ["Early", "Peak", "Late"],
+};
 const STAGES = ["early", "mid", "late"];
+const stageLabel = (species: string, code: string) =>
+  STAGE_LABELS[RUT.has(species) ? "rut" : "peak"][STAGES.indexOf(code)];
 
 type Screen = "welcome" | "state" | "map";
 
@@ -54,7 +63,7 @@ export default function App() {
           {SPECIES.map((s) => <option key={s}>{s}</option>)}
         </select>
         <select style={sel} value={layers.stage} onChange={(e) => set({ stage: e.target.value })}>
-          {STAGES.map((s) => <option key={s}>{s}</option>)}
+          {STAGES.map((s) => <option key={s} value={s}>{stageLabel(layers.species, s)}</option>)}
         </select>
         <button style={layers.sightings ? toggleOn : toggle} onClick={() => set({ sightings: !layers.sightings })}>Reported</button>
         <button style={layers.predictions ? toggleOn : toggle} onClick={() => set({ predictions: !layers.predictions })}>Predicted</button>
