@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "./lib/supabase";
-import MapView, { type Layers } from "./map/MapView";
+import MapView, { type Layers, type MapApi } from "./map/MapView";
 import UnitCard from "./components/UnitCard";
 import HitCard, { type Hit } from "./components/HitCard";
 import Login from "./components/Login";
+import WaypointForm from "./components/WaypointForm";
 import { STAGES, stageLabel } from "./lib/stages";
+import { listWaypoints, addWaypoint, updateWaypoint, deleteWaypoint, type Waypoint } from "./lib/waypoints";
 
 const STATES = ["AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
                 "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY"];
@@ -13,6 +15,7 @@ const SPECIES = ["Deer", "Elk", "Moose", "Bear", "Turkey", "Pronghorn", "Javelin
 
 type Screen = "state" | "map";
 type Profile = { tier: "free" | "state" | "all"; states: string[] };
+type WpDraft = Omit<Waypoint, "waypoint_id"> & { waypoint_id?: number };
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -22,6 +25,9 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [hit, setHit] = useState<Hit | null>(null);
   const [layers, setLayers] = useState<Layers>({ species: "Moose", stage: "early", sightings: true, predictions: true });
+  const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
+  const [wpDraft, setWpDraft] = useState<WpDraft | null>(null);
+  const mapApi = useRef<MapApi | null>(null);
   const set = (patch: Partial<Layers>) => setLayers((l) => ({ ...l, ...patch }));
 
   useEffect(() => {
@@ -31,16 +37,33 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session) { setProfile(null); return; }
+    if (!session) { setProfile(null); setWaypoints([]); return; }
     supabase.from("profiles").select("tier,states").eq("user_id", session.user.id).single()
       .then(({ data }) => setProfile((data as Profile) ?? { tier: "free", states: [] }));
+    listWaypoints().then(setWaypoints).catch(console.error);
   }, [session]);
 
   if (session === undefined) return null;
   if (!session) return <Login />;
 
+  const paid = profile?.tier === "all" || profile?.tier === "state";
   const entitled = profile?.tier === "all" || (profile?.tier === "state" && profile.states.includes(state));
   const badge = profile?.tier === "all" ? "All States" : profile?.tier === "state" ? `One State: ${profile.states.join(", ")}` : "Free";
+  const placing = !!wpDraft && !wpDraft.waypoint_id;
+
+  async function saveWaypoint(d: WpDraft) {
+    if (d.waypoint_id) {
+      await updateWaypoint(d.waypoint_id, { name: d.name, icon: d.icon, notes: d.notes });
+      setWaypoints((ws) => ws.map((w) => (w.waypoint_id === d.waypoint_id ? { ...w, ...d } as Waypoint : w)));
+    } else {
+      const w = await addWaypoint(d);
+      setWaypoints((ws) => [...ws, w]);
+    }
+  }
+  async function removeWaypoint(id: number) {
+    await deleteWaypoint(id);
+    setWaypoints((ws) => ws.filter((w) => w.waypoint_id !== id));
+  }
 
   if (screen === "state") {
     return (
@@ -60,7 +83,13 @@ export default function App() {
     <div style={{ position: "fixed", inset: 0 }}>
       <MapView state={state} selected={selected} layers={layers}
                token={session.access_token} uid={session.user.id}
-               onSelect={setSelected} onHit={(h) => { setHit(h); if (h) setSelected(null); }} />
+               waypoints={waypoints} apiRef={mapApi}
+               draft={wpDraft ? { lat: wpDraft.lat, lon: wpDraft.lon, icon: wpDraft.icon } : null}
+               placing={placing}
+               onPlace={(lng, lat) => setWpDraft((d) => (d ? { ...d, lon: lng, lat } : d))}
+               onSelect={setSelected}
+               onHit={(h) => { setHit(h); if (h) setSelected(null); }}
+               onWaypoint={(w) => { setHit(null); setSelected(null); setWpDraft(w); }} />
       <div style={bar}>
         <button style={pill} onClick={() => setScreen("state")}>{state} ▾</button>
         <select style={sel} value={layers.species} onChange={(e) => set({ species: e.target.value })}>
@@ -71,12 +100,26 @@ export default function App() {
         </select>
         <button style={layers.sightings ? toggleOn : toggle} onClick={() => set({ sightings: !layers.sightings })}>Reported</button>
         <button style={layers.predictions ? toggleOn : toggle} onClick={() => set({ predictions: !layers.predictions })}>Predicted</button>
+        <button style={paid ? (placing ? toggleOn : pill) : { ...pill, opacity: 0.45, cursor: "not-allowed" }}
+                title={paid ? "Tap the map to place a waypoint" : "Unlock to save waypoints"}
+                onClick={() => {
+                  if (!paid || !mapApi.current) return;
+                  const [lon, lat] = mapApi.current.center();
+                  setHit(null); setSelected(null);
+                  setWpDraft({ name: "", icon: "pin", lat, lon, notes: null });
+                }}>
+          + Waypoint
+        </button>
         <span style={{ ...pill, background: entitled ? "#2d6a4f" : "#999", color: "#fff", cursor: "default" }}>
           {entitled ? "Unlocked" : "Free"}
         </span>
       </div>
-      {hit && <HitCard hit={hit} species={layers.species} onClose={() => setHit(null)} />}
-      {!hit && selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
+      {wpDraft && (
+        <WaypointForm key={wpDraft.waypoint_id ?? "new"} initial={wpDraft} onSave={saveWaypoint} onClose={() => setWpDraft(null)}
+                      onDelete={wpDraft.waypoint_id ? () => removeWaypoint(wpDraft.waypoint_id!) : undefined} />
+      )}
+      {!wpDraft && hit && <HitCard hit={hit} species={layers.species} onClose={() => setHit(null)} />}
+      {!wpDraft && !hit && selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
     </div>
   );
 }

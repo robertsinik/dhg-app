@@ -1,23 +1,34 @@
-import { useEffect, useRef } from "react";
+﻿import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Hit } from "../components/HitCard";
+import { ICONS, type Waypoint } from "../lib/waypoints";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/liberty";
 const SERVER = "https://dhg-tiles.robert-d5b.workers.dev";
 const TILE_VERSION = 4;
 
 export type Layers = { species: string; stage: string; sightings: boolean; predictions: boolean };
+export type MapApi = { center: () => [number, number] };
 
-type Props = { state: string; selected: string | null; layers: Layers; token: string | null; uid: string;
-               onSelect: (u: string | null) => void; onHit: (h: Hit | null) => void };
+type Props = {
+  state: string; selected: string | null; layers: Layers; token: string | null; uid: string;
+  waypoints: Waypoint[]; draft: { lat: number; lon: number; icon: string } | null; placing: boolean;
+  apiRef: React.MutableRefObject<MapApi | null>;
+  onSelect: (u: string | null) => void; onHit: (h: Hit | null) => void;
+  onWaypoint: (w: Waypoint) => void; onPlace: (lng: number, lat: number) => void;
+};
 
-export default function MapView({ state, selected, layers, token, uid, onSelect, onHit }: Props) {
+export default function MapView({ state, selected, layers, token, uid, waypoints, draft, placing, apiRef,
+                                  onSelect, onHit, onWaypoint, onPlace }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const markers = useRef<maplibregl.Marker[]>([]);
+  const draftMarker = useRef<maplibregl.Marker | null>(null);
   const layersRef = useRef(layers); layersRef.current = layers;
   const tokenRef = useRef(token); tokenRef.current = token;
   const uidRef = useRef(uid); uidRef.current = uid;
+  const placingRef = useRef(placing); placingRef.current = placing;
 
   useEffect(() => {
     if (!el.current) return;
@@ -28,6 +39,7 @@ export default function MapView({ state, selected, layers, token, uid, onSelect,
         ? { url, headers: { Authorization: `Bearer ${tokenRef.current}` } } : { url },
     });
     mapRef.current = map;
+    apiRef.current = { center: () => { const c = map.getCenter(); return [c.lng, c.lat]; } };
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new maplibregl.GeolocateControl({
       positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), "top-right");
@@ -54,6 +66,7 @@ export default function MapView({ state, selected, layers, token, uid, onSelect,
       map.fitBounds(bbox(gj), { padding: 24, duration: 0 });
 
       map.on("click", async (e) => {
+        if (placingRef.current) { onPlace(e.lngLat.lng, e.lngLat.lat); return; }
         const l = layersRef.current;
         const z = Math.floor(map.getZoom());
         if (z >= 7 && (l.sightings || l.predictions)) {
@@ -68,7 +81,7 @@ export default function MapView({ state, selected, layers, token, uid, onSelect,
       map.on("mouseleave", "units-fill", () => (map.getCanvas().style.cursor = ""));
     });
 
-    return () => { map.remove(); mapRef.current = null; };
+    return () => { map.remove(); mapRef.current = null; apiRef.current = null; };
   }, [state]);
 
   useEffect(() => {
@@ -86,8 +99,35 @@ export default function MapView({ state, selected, layers, token, uid, onSelect,
     }
   }, [layers, uid]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    markers.current.forEach((m) => m.remove());
+    markers.current = waypoints.map((w) => {
+      const d = document.createElement("div");
+      d.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer";
+      d.innerHTML = `<span style="font-size:24px;line-height:1">${ICONS[w.icon] ?? "📍"}</span>` +
+        `<span style="font-size:11px;font-weight:600;background:#fff;padding:1px 5px;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.3)">${esc(w.name)}</span>`;
+      d.addEventListener("click", (ev) => { ev.stopPropagation(); onWaypoint(w); });
+      return new maplibregl.Marker({ element: d, anchor: "bottom" }).setLngLat([w.lon, w.lat]).addTo(map);
+    });
+  }, [waypoints, state]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    draftMarker.current?.remove(); draftMarker.current = null;
+    if (!map || !draft) return;
+    const d = document.createElement("div");
+    d.style.cssText = "font-size:30px;line-height:1;filter:drop-shadow(0 2px 2px rgba(0,0,0,.4))";
+    d.textContent = ICONS[draft.icon] ?? "📍";
+    draftMarker.current = new maplibregl.Marker({ element: d, anchor: "bottom" }).setLngLat([draft.lon, draft.lat]).addTo(map);
+    map.getCanvas().style.cursor = placing ? "crosshair" : "";
+  }, [draft, placing]);
+
   return <div ref={el} style={{ position: "absolute", inset: 0 }} />;
 }
+
+function esc(s: string) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!)); }
 
 function tileUrl(layer: "sightings" | "predictions", state: string, l: Layers, uid: string) {
   return `${SERVER}/tiles/${layer}/{z}/{x}/{y}.png?species=${encodeURIComponent(l.species)}&stage=${l.stage}&state=${state}&v=${TILE_VERSION}&u=${uid}`;
