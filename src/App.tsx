@@ -1,48 +1,57 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { supabase } from "./lib/supabase";
 import MapView, { type Layers } from "./map/MapView";
 import UnitCard from "./components/UnitCard";
 import HitCard, { type Hit } from "./components/HitCard";
+import Login from "./components/Login";
 import { STAGES, stageLabel } from "./lib/stages";
 
-const STATES = [
-  "AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
-  "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY",
-];
+const STATES = ["AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
+                "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY"];
 const SPECIES = ["Deer", "Elk", "Moose", "Bear", "Turkey", "Pronghorn", "Javelina"];
 
-type Screen = "welcome" | "state" | "map";
+type Screen = "state" | "map";
+type Profile = { tier: "free" | "state" | "all"; states: string[] };
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("welcome");
-  const [state, setState] = useState<string>("AK");
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [screen, setScreen] = useState<Screen>("state");
+  const [state, setState] = useState("AK");
   const [selected, setSelected] = useState<string | null>(null);
   const [hit, setHit] = useState<Hit | null>(null);
-  const [layers, setLayers] = useState<Layers>({
-    species: "Moose", stage: "early", tier: "paid", sightings: true, predictions: true,
-  });
+  const [layers, setLayers] = useState<Layers>({ species: "Moose", stage: "early", sightings: true, predictions: true });
   const set = (patch: Partial<Layers>) => setLayers((l) => ({ ...l, ...patch }));
 
-  if (screen === "welcome") {
-    return (
-      <Shell>
-        <h1 style={h1}>Data Hunt Guide</h1>
-        <p style={p}>Historic sightings and predicted locations for public-land hunters.</p>
-        <button style={btn} onClick={() => setScreen("state")}>Get started</button>
-      </Shell>
-    );
-  }
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!session) { setProfile(null); return; }
+    supabase.from("profiles").select("tier,states").eq("user_id", session.user.id).single()
+      .then(({ data }) => setProfile((data as Profile) ?? { tier: "free", states: [] }));
+  }, [session]);
+
+  if (session === undefined) return null;
+  if (!session) return <Login />;
+
+  const entitled = profile?.tier === "all" || (profile?.tier === "state" && profile.states.includes(state));
+  const badge = profile?.tier === "all" ? "All States" : profile?.tier === "state" ? `One State: ${profile.states.join(", ")}` : "Free";
 
   if (screen === "state") {
     return (
       <Shell>
         <h1 style={h1}>Where do you hunt?</h1>
-        <p style={p}>You can change this later.</p>
+        <p style={p}>{session.user.email} · {badge}</p>
         <div style={grid}>
-          {STATES.map((s) => (
-            <button key={s} style={s === state ? chipOn : chip} onClick={() => setState(s)}>{s}</button>
-          ))}
+          {STATES.map((s) => <button key={s} style={s === state ? chipOn : chip} onClick={() => setState(s)}>{s}</button>)}
         </div>
         <button style={btn} onClick={() => { setSelected(null); setHit(null); setScreen("map"); }}>Open map</button>
+        <button style={link} onClick={() => supabase.auth.signOut()}>Sign out</button>
       </Shell>
     );
   }
@@ -50,7 +59,8 @@ export default function App() {
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <MapView state={state} selected={selected} layers={layers}
-               onSelect={(u) => { setSelected(u); }} onHit={(h) => { setHit(h); if (h) setSelected(null); }} />
+               token={session.access_token} uid={session.user.id}
+               onSelect={setSelected} onHit={(h) => { setHit(h); if (h) setSelected(null); }} />
       <div style={bar}>
         <button style={pill} onClick={() => setScreen("state")}>{state} ▾</button>
         <select style={sel} value={layers.species} onChange={(e) => set({ species: e.target.value })}>
@@ -61,9 +71,9 @@ export default function App() {
         </select>
         <button style={layers.sightings ? toggleOn : toggle} onClick={() => set({ sightings: !layers.sightings })}>Reported</button>
         <button style={layers.predictions ? toggleOn : toggle} onClick={() => set({ predictions: !layers.predictions })}>Predicted</button>
-        <button style={pill} onClick={() => set({ tier: layers.tier === "paid" ? "free" : "paid" })}>
-          {layers.tier === "paid" ? "Paid view" : "Free view"}
-        </button>
+        <span style={{ ...pill, background: entitled ? "#2d6a4f" : "#999", color: "#fff", cursor: "default" }}>
+          {entitled ? "Unlocked" : "Free"}
+        </span>
       </div>
       {hit && <HitCard hit={hit} species={layers.species} onClose={() => setHit(null)} />}
       {!hit && selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
@@ -72,17 +82,14 @@ export default function App() {
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column",
-                  justifyContent: "center", padding: 24, maxWidth: 420, margin: "0 auto" }}>
-      {children}
-    </div>
-  );
+  return <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", justifyContent: "center",
+                       padding: 24, maxWidth: 420, margin: "0 auto" }}>{children}</div>;
 }
 
 const h1: React.CSSProperties = { fontSize: 28, margin: "0 0 8px" };
 const p: React.CSSProperties = { opacity: 0.7, margin: "0 0 24px" };
 const btn: React.CSSProperties = { padding: "14px 20px", fontSize: 16, borderRadius: 10, border: 0, background: "#2d6a4f", color: "#fff", cursor: "pointer" };
+const link: React.CSSProperties = { marginTop: 12, background: "none", border: 0, color: "#2d6a4f", cursor: "pointer", fontSize: 14 };
 const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginBottom: 24 };
 const chip: React.CSSProperties = { padding: "10px 0", borderRadius: 8, border: "1px solid #ccc", background: "#fff", color: "#1a1a1a", cursor: "pointer", fontSize: 14 };
 const chipOn: React.CSSProperties = { ...chip, border: "1px solid #2d6a4f", background: "#2d6a4f", color: "#fff" };
