@@ -4,6 +4,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { Hit } from "../components/HitCard";
 import { ICONS, type Waypoint } from "../lib/waypoints";
 import type { Track, Pt } from "../lib/tracks";
+import type { FeatureCollection } from "geojson";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/liberty";
 const SERVER = "https://dhg-tiles.robert-d5b.workers.dev";
@@ -156,11 +157,11 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
   return <div ref={el} style={{ position: "absolute", inset: 0 }} />;
 }
 
-function lineGeo(pts: Pt[]): GeoJSON.FeatureCollection {
+function lineGeo(pts: Pt[]): FeatureCollection {
   return { type: "FeatureCollection", features: pts.length < 2 ? [] :
     [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: pts.map((p) => [p[0], p[1]]) } }] };
 }
-function tracksGeo(tracks: Track[]): GeoJSON.FeatureCollection {
+function tracksGeo(tracks: Track[]): FeatureCollection {
   return { type: "FeatureCollection", features: tracks.filter((t) => t.points.length >= 2).map((t) => ({
     type: "Feature", properties: { track_id: t.track_id, name: t.name },
     geometry: { type: "LineString", coordinates: t.points.map((p) => [p[0], p[1]]) } })) };
@@ -195,3 +196,4 @@ function bbox(gj: any): [[number, number], [number, number]] {
   for (const f of gj.features) walk(f.geometry.coordinates);
   return [[w, s], [e, n]];
 }
+
