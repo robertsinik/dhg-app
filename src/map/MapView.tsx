@@ -3,10 +3,11 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Hit } from "../components/HitCard";
 import { ICONS, type Waypoint } from "../lib/waypoints";
+import type { Track, Pt } from "../lib/tracks";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/liberty";
 const SERVER = "https://dhg-tiles.robert-d5b.workers.dev";
-const TILE_VERSION = 4;
+const TILE_VERSION = 5;
 
 export type Layers = { species: string; stage: string; sightings: boolean; predictions: boolean };
 export type MapApi = { center: () => [number, number] };
@@ -14,13 +15,14 @@ export type MapApi = { center: () => [number, number] };
 type Props = {
   state: string; selected: string | null; layers: Layers; token: string | null; uid: string;
   waypoints: Waypoint[]; draft: { lat: number; lon: number; icon: string } | null; placing: boolean;
+  tracks: Track[]; livePoints: Pt[];
   apiRef: React.MutableRefObject<MapApi | null>;
   onSelect: (u: string | null) => void; onHit: (h: Hit | null) => void;
-  onWaypoint: (w: Waypoint) => void; onPlace: (lng: number, lat: number) => void;
+  onWaypoint: (w: Waypoint) => void; onPlace: (lng: number, lat: number) => void; onTrack: (t: Track) => void;
 };
 
-export default function MapView({ state, selected, layers, token, uid, waypoints, draft, placing, apiRef,
-                                  onSelect, onHit, onWaypoint, onPlace }: Props) {
+export default function MapView({ state, selected, layers, token, uid, waypoints, draft, placing, tracks, livePoints,
+                                  apiRef, onSelect, onHit, onWaypoint, onPlace, onTrack }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markers = useRef<maplibregl.Marker[]>([]);
@@ -29,9 +31,12 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
   const tokenRef = useRef(token); tokenRef.current = token;
   const uidRef = useRef(uid); uidRef.current = uid;
   const placingRef = useRef(placing); placingRef.current = placing;
+  const tracksRef = useRef(tracks); tracksRef.current = tracks;
+  const loaded = useRef(false);
 
   useEffect(() => {
     if (!el.current) return;
+    loaded.current = false;
     const map = new maplibregl.Map({
       container: el.current, style: BASEMAP, center: [-105.5, 39.0], zoom: 5,
       attributionControl: { compact: true },
@@ -60,13 +65,23 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
       map.addLayer({ id: "sightings", type: "raster", source: "sightings", layout: { visibility: l.sightings ? "visible" : "none" } });
       map.addLayer({ id: "predictions", type: "raster", source: "predictions", layout: { visibility: l.predictions ? "visible" : "none" } });
 
+      map.addSource("tracks", { type: "geojson", data: tracksGeo(tracksRef.current) });
+      map.addLayer({ id: "tracks-line", type: "line", source: "tracks",
+        paint: { "line-color": "#1d4ed8", "line-width": 3, "line-opacity": 0.85 } });
+      map.addSource("track-live", { type: "geojson", data: lineGeo([]) });
+      map.addLayer({ id: "track-live", type: "line", source: "track-live",
+        paint: { "line-color": "#dc2626", "line-width": 4, "line-dasharray": [2, 1] } });
+
       map.addLayer({ id: "units-label", type: "symbol", source: "units",
         layout: { "text-field": ["get", "unit"], "text-size": 12, "text-font": ["Noto Sans Regular"] },
         paint: { "text-halo-color": "#fff", "text-halo-width": 1.5 } });
       map.fitBounds(bbox(gj), { padding: 24, duration: 0 });
+      loaded.current = true;
 
       map.on("click", async (e) => {
         if (placingRef.current) { onPlace(e.lngLat.lng, e.lngLat.lat); return; }
+        const tf = map.queryRenderedFeatures(e.point, { layers: ["tracks-line"] })[0];
+        if (tf) { const t = tracksRef.current.find((t) => t.track_id === tf.properties.track_id); if (t) { onTrack(t); return; } }
         const l = layersRef.current;
         const z = Math.floor(map.getZoom());
         if (z >= 7 && (l.sightings || l.predictions)) {
@@ -77,8 +92,10 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
         const f = map.queryRenderedFeatures(e.point, { layers: ["units-fill"] })[0];
         onSelect(f ? String(f.properties.unit) : null);
       });
-      map.on("mouseenter", "units-fill", () => (map.getCanvas().style.cursor = "pointer"));
-      map.on("mouseleave", "units-fill", () => (map.getCanvas().style.cursor = ""));
+      for (const id of ["units-fill", "tracks-line"]) {
+        map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
+        map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
+      }
     });
 
     return () => { map.remove(); mapRef.current = null; apiRef.current = null; };
@@ -124,9 +141,30 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
     map.getCanvas().style.cursor = placing ? "crosshair" : "";
   }, [draft, placing]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loaded.current) return;
+    (map.getSource("tracks") as maplibregl.GeoJSONSource | undefined)?.setData(tracksGeo(tracks));
+  }, [tracks]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loaded.current) return;
+    (map.getSource("track-live") as maplibregl.GeoJSONSource | undefined)?.setData(lineGeo(livePoints));
+  }, [livePoints]);
+
   return <div ref={el} style={{ position: "absolute", inset: 0 }} />;
 }
 
+function lineGeo(pts: Pt[]): GeoJSON.FeatureCollection {
+  return { type: "FeatureCollection", features: pts.length < 2 ? [] :
+    [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: pts.map((p) => [p[0], p[1]]) } }] };
+}
+function tracksGeo(tracks: Track[]): GeoJSON.FeatureCollection {
+  return { type: "FeatureCollection", features: tracks.filter((t) => t.points.length >= 2).map((t) => ({
+    type: "Feature", properties: { track_id: t.track_id, name: t.name },
+    geometry: { type: "LineString", coordinates: t.points.map((p) => [p[0], p[1]]) } })) };
+}
 function esc(s: string) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!)); }
 
 function tileUrl(layer: "sightings" | "predictions", state: string, l: Layers, uid: string) {

@@ -6,8 +6,10 @@ import UnitCard from "./components/UnitCard";
 import HitCard, { type Hit } from "./components/HitCard";
 import Login from "./components/Login";
 import WaypointForm from "./components/WaypointForm";
+import TrackCard from "./components/TrackCard";
 import { STAGES, stageLabel } from "./lib/stages";
 import { listWaypoints, addWaypoint, updateWaypoint, deleteWaypoint, type Waypoint } from "./lib/waypoints";
+import { listTracks, startTrack, saveTrackPoints, renameTrack, deleteTrack, lengthM, fmtDist, type Track, type Pt } from "./lib/tracks";
 
 const STATES = ["AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
                 "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY"];
@@ -27,6 +29,10 @@ export default function App() {
   const [layers, setLayers] = useState<Layers>({ species: "Moose", stage: "early", sightings: true, predictions: true });
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
   const [wpDraft, setWpDraft] = useState<WpDraft | null>(null);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [openTrack, setOpenTrack] = useState<Track | null>(null);
+  const [rec, setRec] = useState<{ id: number; points: Pt[] } | null>(null);
+  const watchId = useRef<number | null>(null);
   const mapApi = useRef<MapApi | null>(null);
   const set = (patch: Partial<Layers>) => setLayers((l) => ({ ...l, ...patch }));
 
@@ -37,10 +43,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session) { setProfile(null); setWaypoints([]); return; }
+    if (!session) { setProfile(null); setWaypoints([]); setTracks([]); return; }
     supabase.from("profiles").select("tier,states").eq("user_id", session.user.id).single()
       .then(({ data }) => setProfile((data as Profile) ?? { tier: "free", states: [] }));
     listWaypoints().then(setWaypoints).catch(console.error);
+    listTracks().then(setTracks).catch(console.error);
   }, [session]);
 
   if (session === undefined) return null;
@@ -65,6 +72,31 @@ export default function App() {
     setWaypoints((ws) => ws.filter((w) => w.waypoint_id !== id));
   }
 
+  // ---- track recording (browser geolocation now; background plugin on the phone later)
+  async function startRec() {
+    if (!navigator.geolocation) { alert("No location available in this browser."); return; }
+    const t = await startTrack(`Track ${new Date().toLocaleString()}`);
+    const pts: Pt[] = [];
+    setRec({ id: t.track_id, points: pts });
+    watchId.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        pts.push([pos.coords.longitude, pos.coords.latitude, Date.now()]);
+        setRec({ id: t.track_id, points: [...pts] });
+        if (pts.length % 10 === 0) saveTrackPoints(t.track_id, pts, false).catch(console.error);
+      },
+      (err) => console.warn("geolocation", err.message),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
+    );
+  }
+  async function stopRec() {
+    if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+    watchId.current = null;
+    if (!rec) return;
+    await saveTrackPoints(rec.id, rec.points, true);
+    setRec(null);
+    setTracks(await listTracks());
+  }
+
   if (screen === "state") {
     return (
       <Shell>
@@ -86,10 +118,12 @@ export default function App() {
                waypoints={waypoints} apiRef={mapApi}
                draft={wpDraft ? { lat: wpDraft.lat, lon: wpDraft.lon, icon: wpDraft.icon } : null}
                placing={placing}
+               tracks={tracks} livePoints={rec?.points ?? []}
                onPlace={(lng, lat) => setWpDraft((d) => (d ? { ...d, lon: lng, lat } : d))}
                onSelect={setSelected}
                onHit={(h) => { setHit(h); if (h) setSelected(null); }}
-               onWaypoint={(w) => { setHit(null); setSelected(null); setWpDraft(w); }} />
+               onWaypoint={(w) => { setHit(null); setSelected(null); setOpenTrack(null); setWpDraft(w); }}
+               onTrack={(t) => { setHit(null); setSelected(null); setWpDraft(null); setOpenTrack(t); }} />
       <div style={bar}>
         <button style={pill} onClick={() => setScreen("state")}>{state} ▾</button>
         <select style={sel} value={layers.species} onChange={(e) => set({ species: e.target.value })}>
@@ -100,15 +134,20 @@ export default function App() {
         </select>
         <button style={layers.sightings ? toggleOn : toggle} onClick={() => set({ sightings: !layers.sightings })}>Reported</button>
         <button style={layers.predictions ? toggleOn : toggle} onClick={() => set({ predictions: !layers.predictions })}>Predicted</button>
-        <button style={paid ? (placing ? toggleOn : pill) : { ...pill, opacity: 0.45, cursor: "not-allowed" }}
+        <button style={paid ? (placing ? toggleOn : pill) : locked}
                 title={paid ? "Tap the map to place a waypoint" : "Unlock to save waypoints"}
                 onClick={() => {
                   if (!paid || !mapApi.current) return;
                   const [lon, lat] = mapApi.current.center();
-                  setHit(null); setSelected(null);
+                  setHit(null); setSelected(null); setOpenTrack(null);
                   setWpDraft({ name: "", icon: "pin", lat, lon, notes: null });
                 }}>
           + Waypoint
+        </button>
+        <button style={paid ? (rec ? recOn : pill) : locked}
+                title={paid ? (rec ? "Stop recording" : "Record a track") : "Unlock to record tracks"}
+                onClick={() => { if (!paid) return; rec ? stopRec() : startRec(); }}>
+          {rec ? `■ Stop · ${rec.points.length} pts · ${fmtDist(lengthM(rec.points))}` : "● Record"}
         </button>
         <span style={{ ...pill, background: entitled ? "#2d6a4f" : "#999", color: "#fff", cursor: "default" }}>
           {entitled ? "Unlocked" : "Free"}
@@ -118,8 +157,13 @@ export default function App() {
         <WaypointForm key={wpDraft.waypoint_id ?? "new"} initial={wpDraft} onSave={saveWaypoint} onClose={() => setWpDraft(null)}
                       onDelete={wpDraft.waypoint_id ? () => removeWaypoint(wpDraft.waypoint_id!) : undefined} />
       )}
-      {!wpDraft && hit && <HitCard hit={hit} species={layers.species} onClose={() => setHit(null)} />}
-      {!wpDraft && !hit && selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
+      {!wpDraft && openTrack && (
+        <TrackCard key={openTrack.track_id} track={openTrack} onClose={() => setOpenTrack(null)}
+                   onRename={async (n) => { await renameTrack(openTrack.track_id, n); setTracks(await listTracks()); }}
+                   onDelete={async () => { await deleteTrack(openTrack.track_id); setTracks((ts) => ts.filter((t) => t.track_id !== openTrack.track_id)); }} />
+      )}
+      {!wpDraft && !openTrack && hit && <HitCard hit={hit} species={layers.species} onClose={() => setHit(null)} />}
+      {!wpDraft && !openTrack && !hit && selected && <UnitCard state={state} unit={selected} onClose={() => setSelected(null)} />}
     </div>
   );
 }
@@ -141,3 +185,5 @@ const pill: React.CSSProperties = { padding: "8px 12px", borderRadius: 8, border
 const sel: React.CSSProperties = { ...pill, fontWeight: 500 };
 const toggle: React.CSSProperties = { ...pill, fontWeight: 500, opacity: 0.6 };
 const toggleOn: React.CSSProperties = { ...pill, background: "#2d6a4f", color: "#fff" };
+const locked: React.CSSProperties = { ...pill, opacity: 0.45, cursor: "not-allowed" };
+const recOn: React.CSSProperties = { ...pill, background: "#dc2626", color: "#fff" };
