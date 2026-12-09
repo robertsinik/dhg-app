@@ -5,6 +5,7 @@ import type { Hit } from "../components/HitCard";
 import { ICONS, type Waypoint } from "../lib/waypoints";
 import type { Track, Pt } from "../lib/tracks";
 import type { FeatureCollection } from "geojson";
+import { supabase } from "../lib/supabase";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/liberty";
 const SERVER = "https://dhg-tiles.robert-d5b.workers.dev";
@@ -51,9 +52,8 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
       positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), "top-right");
 
     map.on("load", async () => {
-      const r = await fetch(`/data/${state}_units.geojson`);
-      if (!r.ok) { console.warn(`no boundaries for ${state}`); return; }
-      const gj = await r.json();
+      const { data: gj, error } = await supabase.rpc("units_geojson", { p_state: state, p_species: layersRef.current.species });
+      if (error || !gj?.features?.length) { console.warn(`no boundaries for ${state}`, error?.message); return; }
       map.addSource("units", { type: "geojson", data: gj });
       map.addLayer({ id: "units-fill", type: "fill", source: "units", paint: { "fill-color": "#2d6a4f", "fill-opacity": 0.06 } });
       map.addLayer({ id: "units-selected", type: "fill", source: "units", filter: ["==", ["get", "unit"], ""],
@@ -115,6 +115,9 @@ export default function MapView({ state, selected, layers, token, uid, waypoints
       (map.getSource(id) as maplibregl.RasterTileSource).setTiles([tileUrl(id, state, layers, uid)]);
       map.setLayoutProperty(id, "visibility", layers[id] ? "visible" : "none");
     }
+    supabase.rpc("units_geojson", { p_state: state, p_species: layers.species }).then(({ data }) => {
+      if (data?.features) (map.getSource("units") as maplibregl.GeoJSONSource).setData(data);
+    });
   }, [layers, uid]);
 
   useEffect(() => {
@@ -196,4 +199,6 @@ function bbox(gj: any): [[number, number], [number, number]] {
   for (const f of gj.features) walk(f.geometry.coordinates);
   return [[w, s], [e, n]];
 }
+
+
 

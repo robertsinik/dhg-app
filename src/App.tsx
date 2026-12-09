@@ -11,8 +11,8 @@ import { STAGES, stageLabel } from "./lib/stages";
 import { listWaypoints, addWaypoint, updateWaypoint, deleteWaypoint, type Waypoint } from "./lib/waypoints";
 import { listTracks, startTrack, saveTrackPoints, renameTrack, deleteTrack, lengthM, fmtDist, type Track, type Pt } from "./lib/tracks";
 
-const STATES = ["AK","AZ","AR","CA","CO","FL","GA","ID","MI","MN","MO","MT",
-                "NC","NM","NV","OR","PA","UT","VA","WA","WI","WV","WY"];
+const STATES = ["AK","AR","AZ","CA","CO","FL","GA","ID","MI","MN","MT","NC",
+                "NM","NV","OR","PA","UT","VA","WA","WI","WV","WY"];
 const SPECIES = ["Deer", "Elk", "Moose", "Bear", "Turkey", "Pronghorn", "Javelina"];
 
 type Screen = "state" | "map";
@@ -187,3 +187,4 @@ const toggle: React.CSSProperties = { ...pill, fontWeight: 500, opacity: 0.6 };
 const toggleOn: React.CSSProperties = { ...pill, background: "#2d6a4f", color: "#fff" };
 const locked: React.CSSProperties = { ...pill, opacity: 0.45, cursor: "not-allowed" };
 const recOn: React.CSSProperties = { ...pill, background: "#dc2626", color: "#fff" };
+
